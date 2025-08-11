@@ -1,0 +1,314 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Final Image Composer — Jogging Corridors (Zhengrui Hao)</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root{ --bg:#0b0b0c; --fg:#eaeaea; --muted:#a8a8a8; --stroke:#2a2a2e; }
+  html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);
+    font-family:ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial;}
+  header{position:sticky;top:0;z-index:5;padding:10px 14px;background:rgba(13,13,15,.9);
+    border-bottom:1px solid var(--stroke);backdrop-filter:blur(6px)}
+  .row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+  .btn{background:#1a1a1d;border:1px solid #2b2b2f;color:#fff;border-radius:10px;padding:8px 12px;cursor:pointer}
+  input[type=file]{display:none}
+  .hint{color:var(--muted);font-size:12px;margin-left:8px}
+  main{padding:16px}
+  .art-wrap{background:#0f0f12;border:1px dashed #2b2b2f;border-radius:12px;padding:8px;display:grid;place-items:center}
+  canvas#preview{max-width:100%;height:auto;background:#fff;border-radius:8px}
+  .panel{background:#141418;border:1px solid #2b2b2f;border-radius:12px;padding:12px;margin:16px;display:grid;gap:8px}
+  .panel h3{margin:0 0 6px;font-size:15px;color:#9db2ff}
+  .panel label{display:block;margin-top:6px;color:#c9c9c9;font-size:12px}
+  .panel input[type=text], .panel textarea{
+    width:100%;box-sizing:border-box;background:#1a1a1d;border:1px solid #2b2b2f;color:#fff;
+    border-radius:8px;padding:8px;font-size:13px}
+  .panel textarea{height:110px;resize:vertical}
+</style>
+</head>
+<body>
+<header>
+  <div class="row">
+    <label class="btn">Upload main map PNG
+      <input id="uploadMain" type="file" accept="image/png,image/jpeg">
+    </label>
+    <label class="btn">Upload density PNG (optional)
+      <input id="uploadDensity" type="file" accept="image/png,image/jpeg">
+    </label>
+    <label class="btn">Upload overlay (transparent PNG)
+      <input id="uploadOverlay" type="file" accept="image/png">
+    </label>
+    <button id="exportPNG" class="btn">Export PNG (6000×4000)</button>
+    <span class="hint">所有文本与面板将<strong>直接叠绘在底图上</strong>；建议先用 Leaflet 导出 4k 主图。</span>
+  </div>
+</header>
+
+<main>
+  <div class="art-wrap">
+    <canvas id="preview" width="1500" height="1000"></canvas>
+  </div>
+
+  <div class="panel">
+    <h3>Texts & Metadata (drawn ON the map)</h3>
+
+    <label>Title</label>
+    <input id="title" type="text" value="Runkeeper Routes — San Francisco: Density & Hotspots (Derived Spatial Analysis)">
+
+    <label>Skimmers (one-sentence)</label>
+    <input id="skimmers" type="text" value="Jogging concentrates along waterfronts and continuous green corridors.">
+
+    <label>Methods & Workflow (multi-line → bullet list)</label>
+    <textarea id="methodsLong">• Data → 1,000 Runkeeper routes / 37,024 points (CSV) → parse, de-dup, Web Mercator.
+• Derived Spatial Data → 2D histogram (800×800 bins) over point cloud → Gaussian smoothing (σ=3) → top-K local maxima (K=5, min sep 40). Output: density surface + hotspot centroids.
+• New Web Tool (Interoperability) → Leaflet + Canvas for line overlay / heatmap / animated “snake reveal”; export 4K PNG, GIF, and transparent callout layer.
+• Target View → fixed viewport/aspect for 1:1 overlay among base map, density, and callouts; type hierarchy follows Skimmers/Swimmers/Divers.
+• From Course → Deriving Spatial Data; Web Interoperability; Target View; Type Families; Distance-Based Walkability (set up joins with waterfront/green corridors).
+• Assumptions → GPS noise; self-selection bias; smoothing may merge narrow corridors; city-scale Mercator analysis.</textarea>
+
+    <label>Swimmers (summary paragraph)</label>
+    <textarea id="swimmers">Method: 2D histogram (800×800) over GPS points → Gaussian smoothing (σ=3) → top-K local maxima (K=5, min sep 40). Projection: Mercator. Data: Runkeeper routes (SF).</textarea>
+
+    <label>Divers (fine print / notes)</label>
+    <textarea id="divers">See numbered callouts for the top local maxima; annotations highlight Crissy Field, Embarcadero, and park-edge corridors. 1,000 routes / 37,024 points. White→high density (inset).</textarea>
+
+    <label>Hotspots table (csv-like: No., Lon, Lat, Label, Rank)</label>
+    <textarea id="hotspots">1,-122.4667,37.8045,Crissy Field waterfront,1
+2,-122.3975,37.7932,Embarcadero promenade,2
+3,-122.4865,37.7699,Park edge continuous path,3
+4,-122.4325,37.7722,Neighborhood green corridor,4
+5,-122.4030,37.7820,Market St east spine,5</textarea>
+
+    <label>Naming (for exported file)</label>
+    <input id="program"  type="text" value="CDP">
+    <input id="critic"   type="text" value="Meli">
+    <input id="student"  type="text" value="ZhengruiHao">
+    <input id="semester" type="text" value="S25">
+    <input id="imgnum"   type="text" value="01">
+    <input id="imgtitle" type="text" value="JoggingCorridors">
+  </div>
+</main>
+
+<script>
+/* =========================
+   Final Image Composer — All overlays on the map
+========================= */
+const PRE_W = 1500, PRE_H = 1000;
+const EXP_W = 6000, EXP_H = 4000;
+
+const state = { mainImg:null, densityImg:null, overlayImg:null };
+const $ = s => document.querySelector(s);
+const pre = $("#preview"); const pctx = pre.getContext("2d");
+
+/* file inputs */
+$("#uploadMain")   .addEventListener("change", e => loadImage(e.target.files[0]).then(img => { state.mainImg = img; render(); }));
+$("#uploadDensity").addEventListener("change", e => loadImage(e.target.files[0]).then(img => { state.densityImg = img; render(); }));
+$("#uploadOverlay").addEventListener("change", e => loadImage(e.target.files[0]).then(img => { state.overlayImg = img; render(); }));
+$("#exportPNG").addEventListener("click", exportPNG);
+
+/* live inputs */
+["title","skimmers","methodsLong","swimmers","divers","hotspots",
+ "program","critic","student","semester","imgnum","imgtitle"]
+.forEach(id => $("#"+id).addEventListener("input", render));
+
+function loadImage(file){
+  return new Promise((resolve, reject)=>{
+    if(!file) return reject(new Error("No file."));
+    const fr = new FileReader();
+    fr.onload = () => { const img = new Image(); img.onload = () => resolve(img); img.onerror = reject; img.src = fr.result; };
+    fr.onerror = reject; fr.readAsDataURL(file);
+  });
+}
+
+/* ------ layout (inside the image) ------ */
+function layout(W,H){
+  const margin = 80;
+  const img = { x: margin, y: margin, w: W-2*margin, h: H-2*margin };
+  const methodsW = 1600, methodsH = 1000;
+  const methods = { x: img.x + img.w - methodsW - 40, y: img.y + 40, w: methodsW, h: methodsH };
+  const insetH = 520;
+  const inset  = { x: methods.x, y: methods.y + methods.h + 40, w: methods.w, h: insetH };
+  const bandH  = 820;
+  const band   = { x: img.x + 40, y: img.y + img.h - bandH - 40, w: img.w - 80, h: bandH };
+  const title  = { x: img.x + 40, y: img.y + 40, w: img.w*0.55, h: 220 };
+  return { img, methods, inset, band, title };
+}
+
+/* ------ helpers ------ */
+/* 修复：返回“下一行基线”以保证行距 */
+function wrapText(ctx, text, x, y, maxW, lineH){
+  const words = (text||'').split(/\s+/);
+  let line = "", yy = y;
+  for (let i=0;i<words.length;i++){
+    const test = line + words[i] + " ";
+    if (ctx.measureText(test).width > maxW && i>0){
+      ctx.fillText(line, x, yy);
+      yy += lineH;
+      line = words[i] + " ";
+    } else {
+      line = test;
+    }
+  }
+  if (line){ ctx.fillText(line, x, yy); yy += lineH; } // 关键：最后一行后也推进 lineH
+  return yy; // 返回下一行的基线
+}
+
+function drawGlassPanel(ctx, x,y,w,h){
+  ctx.save();
+  ctx.fillStyle = "rgba(255,255,255,0.94)";
+  ctx.strokeStyle = "rgba(228,230,239,0.9)";
+  ctx.lineWidth = 4;
+  roundRect(ctx, x,y,w,h,16); ctx.fill(); ctx.stroke();
+  ctx.restore();
+}
+function roundRect(ctx, x, y, w, h, r){
+  ctx.beginPath();
+  ctx.moveTo(x+r, y); ctx.lineTo(x+w-r, y); ctx.quadraticCurveTo(x+w, y, x+w, y+r);
+  ctx.lineTo(x+w, y+h-r); ctx.quadraticCurveTo(x+w, y+h, x+w-r, y+h);
+  ctx.lineTo(x+r, y+h); ctx.quadraticCurveTo(x, y+h, x, y+h-r);
+  ctx.lineTo(x, y+r); ctx.quadraticCurveTo(x, y, x+r, y); ctx.closePath();
+}
+function fitImageRect(img, rect){
+  const iw=img.width, ih=img.height, rw=rect.w, rh=rect.h;
+  const s = Math.min(rw/iw, rh/ih); const w=Math.round(iw*s), h=Math.round(ih*s);
+  const x = Math.round(rect.x + (rw-w)/2), y=Math.round(rect.y + (rh-h)/2);
+  return {x,y,w,h};
+}
+function drawTable(ctx, x,y,w, rowH, header, rows){
+  ctx.fillStyle = "#0f172a"; ctx.font="700 34px system-ui";
+  const cols = [0.10, 0.22, 0.22, 0.36, 0.10];
+  let xx = x;
+  for(let i=0;i<header.length;i++){
+    const cw = Math.round(w*cols[i]);
+    ctx.fillText(header[i], xx+18, y+36);
+    xx += cw;
+  }
+  ctx.strokeStyle="rgba(229,231,235,.9)"; ctx.lineWidth=2;
+  ctx.beginPath(); ctx.moveTo(x, y+46); ctx.lineTo(x+w, y+46); ctx.stroke();
+
+  ctx.font="28px system-ui"; ctx.fillStyle="#111827";
+  let yy = y + 46 + 18;
+  rows.forEach(r=>{
+    let xcol=x;
+    for(let i=0;i<r.length;i++){
+      const cw = Math.round(w*cols[i]);
+      ctx.fillText(r[i], xcol+18, yy+rowH-24);
+      xcol += cw;
+    }
+    ctx.strokeStyle="rgba(241,245,249,.9)";
+    ctx.beginPath(); ctx.moveTo(x, yy+rowH); ctx.lineTo(x+w, yy+rowH); ctx.stroke();
+    yy += rowH;
+  });
+}
+
+/* ------ draw everything ------ */
+function drawArt(ctx, W, H){
+  ctx.clearRect(0,0,W,H);
+  ctx.fillStyle="#ffffff"; ctx.fillRect(0,0,W,H);
+
+  const L = layout(W,H);
+
+  // main image
+  if(state.mainImg){
+    const r = fitImageRect(state.mainImg, L.img); ctx.drawImage(state.mainImg, r.x, r.y, r.w, r.h);
+  }else{
+    ctx.fillStyle="#e2e8f0"; ctx.fillRect(L.img.x, L.img.y, L.img.w, L.img.h);
+    ctx.fillStyle="#64748b"; ctx.font="700 56px system-ui";
+    ctx.fillText("Upload main map PNG", L.img.x+60, L.img.y+100);
+  }
+
+  // overlay
+  if(state.overlayImg){
+    const r = fitImageRect(state.overlayImg, L.img);
+    ctx.drawImage(state.overlayImg, r.x, r.y, r.w, r.h);
+  }
+
+  // title + skimmers
+  drawGlassPanel(ctx, L.title.x, L.title.y, L.title.w, L.title.h);
+  ctx.fillStyle="#0f172a"; ctx.font="800 64px system-ui";
+  ctx.fillText($("#title").value.trim(), L.title.x+28, L.title.y+86);
+  ctx.fillStyle="#334155"; ctx.font="28px system-ui";
+  wrapText(ctx, $("#skimmers").value.trim(), L.title.x+28, L.title.y+130, L.title.w-56, 38);
+
+  // methods panel
+  drawGlassPanel(ctx, L.methods.x, L.methods.y, L.methods.w, L.methods.h);
+  ctx.fillStyle="#0f172a"; ctx.font="700 44px system-ui";
+  ctx.fillText("Methods & Workflow", L.methods.x+28, L.methods.y+60);
+  ctx.fillStyle="#334155"; ctx.font="28px system-ui";
+  const lines = $("#methodsLong").value.trim().split(/\n+/);
+  let yy = L.methods.y + 104;
+  const maxW = L.methods.w - 56, lineH=44;  // 行高↑
+  lines.forEach(line=>{
+    if(!line.trim()) { yy += 12; return; }
+    if(line.trim().startsWith("•")){
+      ctx.fillText("•", L.methods.x+28, yy);
+      yy = wrapText(ctx, line.replace(/^•\s*/, ""), L.methods.x+28+24, yy, maxW-24, lineH) + 8; // 额外段间距
+    }else{
+      yy = wrapText(ctx, line, L.methods.x+28, yy, maxW, lineH) + 8;
+    }
+  });
+
+  // density inset
+  drawGlassPanel(ctx, L.inset.x, L.inset.y, L.inset.w, L.inset.h);
+  ctx.fillStyle="#0f172a"; ctx.font="700 40px system-ui";
+  ctx.fillText("Density (derived)", L.inset.x+24, L.inset.y+54);
+  const thumb = { x:L.inset.x+24, y:L.inset.y+80, w:L.inset.w-48, h:L.inset.h-140 };
+  if(state.densityImg){
+    const r = fitImageRect(state.densityImg, thumb); ctx.drawImage(state.densityImg, r.x, r.y, r.w, r.h);
+  }else{
+    ctx.fillStyle="#e2e8f0"; ctx.fillRect(thumb.x, thumb.y, thumb.w, thumb.h);
+    ctx.fillStyle="#64748b"; ctx.font="700 28px system-ui"; ctx.fillText("Upload optional density PNG", thumb.x+24, thumb.y+50);
+  }
+  ctx.fillStyle="#334155"; ctx.font="26px system-ui";
+  ctx.fillText("White→high density (σ=3)", L.inset.x+24, L.inset.y + L.inset.h - 24);
+
+  // bottom band
+  drawGlassPanel(ctx, L.band.x, L.band.y, L.band.w, L.band.h);
+  const tableX = L.band.x + 28, tableY = L.band.y + 36;
+  const tableW = Math.round(L.band.w * 0.62);
+  const rows = parseHotspots($("#hotspots").value.trim());
+  drawTable(ctx, tableX, tableY, tableW, 70, ["#", "Lon", "Lat", "Label", "Rank"], rows);
+
+  const dvX = L.band.x + tableW + 56, dvY = tableY;
+  const dvW = L.band.w - (dvX - L.band.x) - 28;
+  ctx.fillStyle="#0f172a"; ctx.font="700 40px system-ui"; ctx.fillText("Notes", dvX, dvY+6+40);
+  ctx.fillStyle="#334155"; ctx.font="28px system-ui";
+  const swimmers = $("#swimmers").value.trim();
+  const divers   = $("#divers").value.trim();
+  let y1 = wrapText(ctx, swimmers, dvX, dvY+90, dvW, 40) + 8;
+  wrapText(ctx, divers, dvX, y1, dvW, 40);
+
+  // footer
+  ctx.fillStyle="rgba(15,23,42,.75)"; ctx.font="24px system-ui";
+  const fname = fileName();
+  ctx.fillText(fname, W - 36 - ctx.measureText(fname).width, H - 28);
+}
+
+function parseHotspots(text){
+  if(!text) return [];
+  return text.split(/\n+/).map(line => line.split(/\s*,\s*/));
+}
+
+/* preview / export */
+function render(){ drawArt(pctx, PRE_W, PRE_H); }
+function exportPNG(){
+  const off = document.createElement("canvas");
+  off.width = EXP_W; off.height = EXP_H;
+  const ctx = off.getContext("2d");
+  drawArt(ctx, EXP_W, EXP_H);
+  off.toBlob(b=>{
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(b);
+    a.download = fileName(); a.click();
+    URL.revokeObjectURL(a.href);
+  }, "image/png");
+}
+function fileName(){
+  const parts = [$("#program").value.trim()||"CDP", $("#critic").value.trim()||"Meli",
+                 $("#student").value.trim()||"ZhengruiHao", $("#semester").value.trim()||"S25",
+                 $("#imgnum").value.trim()||"01", $("#imgtitle").value.trim()||"JoggingCorridors"];
+  return parts.join(" ") + ".png";
+}
+render();
+</script>
+</body>
+</html>
